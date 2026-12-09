@@ -6,6 +6,7 @@ from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -65,8 +66,8 @@ def _print_cypher(queries: list[QueryResult] | dict[str, QueryResult]) -> None:
     for qr in items:
         console.print(
             Panel(
-                f"{qr.cypher}\n\n[dim]Params: {json.dumps(qr.params)}[/dim]",
-                title=f"Cypher [{qr.name}]",
+                f"{escape(qr.cypher)}\n\n[dim]Params: {escape(json.dumps(qr.params))}[/dim]",
+                title=f"Cypher {escape(f'[{qr.name}]')}",
                 border_style="cyan",
             )
         )
