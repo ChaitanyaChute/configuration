@@ -1,11 +1,9 @@
 from __future__ import annotations
 
+import relate
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Union
-
-import relate
-
 from driftgraph.db.schema import open_db
 from driftgraph.parsers import ParsedRepoIR, parse_repository
 from driftgraph.resolver.linker import LinkStats, link_topology
