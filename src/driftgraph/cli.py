@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +25,8 @@ app = typer.Typer(
     help="Config misconvergence detector and living architecture diagram powered by Relate.",
     no_args_is_help=True,
 )
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 console = Console()
 
 

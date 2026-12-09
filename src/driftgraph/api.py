@@ -1,0 +1,224 @@
+"""FastAPI backend exposing DriftGraph Relate queries and serving the compiled Web UI."""
+
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+from typing import Any, Union
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from driftgraph.db.queries import (
+    query_blast_radius,
+    query_env_drift,
+    query_explain_provenance,
+    query_service_configs,
+    query_summary,
+    query_topology,
+    run_all_checks,
+    run_raw_cypher,
+)
+from driftgraph.db.schema import open_db
+from driftgraph.diagram.mermaid import generate_mermaid
+from driftgraph.resolver import ingest_repository
+
+WRITE_CYPHER_RE = re.compile(
+    r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|LOAD\s+CSV)\b",
+    re.IGNORECASE,
+)
+
+
+class CypherRequest(BaseModel):
+    cypher: str = Field(..., min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class _GraphStore:
+    """Thread-safe wrapper over either a .rl file or an ingested :memory: repo."""
+
+    def __init__(self, target: Union[str, Path]) -> None:
+        self.target = Path(target)
+        self._lock = threading.Lock()
+        self._mem_conn = None
+
+        if self.target.is_dir():
+            _, self._mem_conn = ingest_repository(
+                self.target, ":memory:", close_conn=False
+            )
+        elif not self.target.exists():
+            raise FileNotFoundError(f"DriftGraph target not found: {self.target}")
+
+    def run(self, fn):
+        with self._lock:
+            if self._mem_conn is not None:
+                return fn(self._mem_conn)
+            conn = open_db(self.target, reset=False)
+            try:
+                return fn(conn)
+            finally:
+                conn.close()
+
+
+def _find_static_dir() -> Path | None:
+    pkg_static = Path(__file__).resolve().parent / "static"
+    if (pkg_static / "index.html").exists():
+        return pkg_static
+    web_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    if (web_dist / "index.html").exists():
+        return web_dist
+    return None
+
+
+def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAPI:
+    """Create the FastAPI application bound to a .rl database or repo directory."""
+    store = _GraphStore(target)
+    app = FastAPI(
+        title="DriftGraph API",
+        description="Config misconvergence & living architecture graph powered by Relate",
+        version="0.1.0",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {"status": "ok", "target": str(store.target)}
+
+    @app.get("/api/summary")
+    def summary() -> dict[str, Any]:
+        def _work(conn):
+            qr = query_summary(conn)
+            envs = [
+                r["name"]
+                for r in conn.execute(
+                    "MATCH (e:Environment) RETURN e.name AS name ORDER BY name"
+                ).fetchall()
+            ]
+            findings, _ = run_all_checks(conn, env=None)
+            counts = qr.rows[0] if qr.rows else {}
+            return {
+                "target": str(store.target),
+                "environments": envs,
+                "counts": counts,
+                "findings_total": len(findings),
+                "critical_total": sum(1 for f in findings if f.severity == "critical"),
+                "high_total": sum(1 for f in findings if f.severity == "high"),
+                "medium_total": sum(1 for f in findings if f.severity == "medium"),
+                "cypher": qr.cypher,
+            }
+
+        return store.run(_work)
+
+    @app.get("/api/topology")
+    def topology(env: str = Query("prod")) -> dict[str, Any]:
+        return store.run(lambda conn: query_topology(conn, env=env))
+
+    @app.get("/api/checks")
+    def checks(env: str | None = Query(None)) -> dict[str, Any]:
+        def _work(conn):
+            env_filter = None if env in {None, "", "all"} else env
+            findings, executed = run_all_checks(conn, env=env_filter)
+            return {
+                "env": env or "all",
+                "findings": [f.to_dict() for f in findings],
+                "queries": {k: v.to_dict() for k, v in executed.items()},
+            }
+
+        return store.run(_work)
+
+    @app.get("/api/service/{service}/configs")
+    def service_configs(service: str, env: str = Query("prod")) -> dict[str, Any]:
+        return store.run(
+            lambda conn: query_service_configs(conn, service=service, env=env).to_dict()
+        )
+
+    @app.get("/api/provenance")
+    def provenance(
+        service: str = Query(...),
+        key: str = Query(...),
+        env: str = Query("prod"),
+    ) -> dict[str, Any]:
+        return store.run(
+            lambda conn: query_explain_provenance(
+                conn, service=service, key=key, env=env
+            ).to_dict()
+        )
+
+    @app.get("/api/blast-radius")
+    def blast_radius(target_name: str = Query(..., alias="target")) -> dict[str, Any]:
+        return store.run(
+            lambda conn: query_blast_radius(conn, target=target_name).to_dict()
+        )
+
+    @app.get("/api/drift")
+    def env_drift(
+        from_env: str = Query("staging"),
+        to_env: str = Query("prod"),
+    ) -> dict[str, Any]:
+        return store.run(
+            lambda conn: query_env_drift(conn, env_a=from_env, env_b=to_env).to_dict()
+        )
+
+    @app.get("/api/mermaid")
+    def mermaid_diagram(env: str = Query("prod")) -> dict[str, Any]:
+        def _work(conn):
+            return {
+                "env": env,
+                "mermaid": generate_mermaid(conn, env=env),
+            }
+
+        return store.run(_work)
+
+    @app.post("/api/cypher")
+    def execute_cypher(req: CypherRequest) -> dict[str, Any]:
+        if WRITE_CYPHER_RE.search(req.cypher):
+            raise HTTPException(
+                status_code=400,
+                detail="Only read-only Cypher queries are allowed in the UI explorer.",
+            )
+
+        def _work(conn):
+            res = run_raw_cypher(conn, req.cypher, req.params)
+            cols = list(res.rows[0].keys()) if res.rows else []
+            return {
+                "cypher": res.cypher,
+                "params": res.params,
+                "columns": cols,
+                "rows": res.rows,
+            }
+
+        try:
+            return store.run(_work)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    static_dir = _find_static_dir()
+    if static_dir is not None:
+        assets_dir = static_dir / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/")
+        def serve_index():
+            return FileResponse(static_dir / "index.html")
+    else:
+
+        @app.get("/")
+        def no_ui():
+            return JSONResponse(
+                {
+                    "message": "DriftGraph API is running. Build web/ to serve the interactive UI.",
+                    "docs": "/docs",
+                }
+            )
+
+    return app
