@@ -1,0 +1,91 @@
+version: "3.9"
+
+services:
+  api-gateway:
+    image: acme/api-gateway:2.4.0
+    ports:
+      - "8000:8000"
+    depends_on:
+      - auth-service
+      - order-service
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8081
+      ORDER_SERVICE_URL: http://order-service:8080
+      AUTH_TIMEOUT_MS: "3000"
+      ORDER_TIMEOUT_MS: "5000"
+      TLS_ENABLED: "false"
+      LOG_LEVEL: INFO
+
+  auth-service:
+    image: acme/auth-service:1.9.1
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres
+      - redis
+    environment:
+      LISTEN_PORT: "8081"
+      TLS_ENABLED: "false"
+      LOG_LEVEL: INFO
+      DB_TIMEOUT_MS: "1500"
+      UPSTREAM_TIMEOUT_MS: "2000"
+      DATABASE_URL: postgres://acme@postgres:5432/acme_commerce
+      DB_READ_TABLES: users
+      DB_WRITE_TABLES: users
+
+  order-service:
+    image: acme/order-service:3.1.0
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+      - kafka
+    environment:
+      LISTEN_PORT: "8080"
+      TLS_ENABLED: "false"
+      LOG_LEVEL: INFO
+      ORDERS_TOPIC: orders.placed.v1
+      DATABASE_URL: postgres://acme@postgres:5432/acme_commerce
+      DB_READ_TABLES: users
+      DB_WRITE_TABLES: orders,outbox_events
+
+  payment-worker:
+    image: acme/payment-worker:2.0.3
+    depends_on:
+      - postgres
+      - kafka
+    environment:
+      LOG_LEVEL: INFO
+      CONSUME_ORDERS_TOPIC: orders.placed.v1
+      PAYMENTS_TOPIC: payments.settled.v1
+      DATABASE_URL: postgres://acme@postgres:5432/acme_commerce
+      DB_READ_TABLES: orders
+      DB_WRITE_TABLES: payments,orders
+
+  notification-worker:
+    image: acme/notification-worker:1.4.0
+    depends_on:
+      - postgres
+      - kafka
+    environment:
+      LOG_LEVEL: INFO
+      CONSUME_ORDERS_TOPIC: orders.placed.v1
+      CONSUME_PAYMENTS_TOPIC: payments.settled.v1
+      DATABASE_URL: postgres://acme@postgres:5432/acme_commerce
+      DB_READ_TABLES: orders,payments
+      DB_WRITE_TABLES: outbox_events
+
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+
+  kafka:
+    image: bitnami/kafka:3.7
+    ports:
+      - "9092:9092"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"

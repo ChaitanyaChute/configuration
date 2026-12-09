@@ -1,0 +1,123 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: acme-commerce
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+        - name: api-gateway
+          image: acme/api-gateway:2.4.0
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: api-gateway-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service
+  namespace: acme-commerce
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: auth-service
+  template:
+    metadata:
+      labels:
+        app: auth-service
+    spec:
+      containers:
+        - name: auth-service
+          image: acme/auth-service:1.9.1
+          ports:
+            - containerPort: 8443
+          envFrom:
+            - configMapRef:
+                name: auth-service-config
+            - secretRef:
+                name: shared-db-master-creds
+            - secretRef:
+                name: jwt-signing-secret
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service
+  namespace: acme-commerce
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: order-service
+  template:
+    metadata:
+      labels:
+        app: order-service
+    spec:
+      containers:
+        - name: order-service
+          image: acme/order-service:3.1.0
+          ports:
+            - containerPort: 8443
+          envFrom:
+            - configMapRef:
+                name: order-service-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-worker
+  namespace: acme-commerce
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payment-worker
+  template:
+    metadata:
+      labels:
+        app: payment-worker
+    spec:
+      containers:
+        - name: payment-worker
+          image: acme/payment-worker:2.0.3
+          envFrom:
+            - configMapRef:
+                name: payment-worker-config
+            - secretRef:
+                name: shared-db-master-creds
+            - secretRef:
+                name: stripe-webhook-secret
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-worker
+  namespace: acme-commerce
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-worker
+  template:
+    metadata:
+      labels:
+        app: notification-worker
+    spec:
+      containers:
+        - name: notification-worker
+          image: acme/notification-worker:1.4.0
+          envFrom:
+            - configMapRef:
+                name: notification-worker-config

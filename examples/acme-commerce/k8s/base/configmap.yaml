@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway-config
+  namespace: acme-commerce
+data:
+  AUTH_SERVICE_URL: https://auth-service:8443
+  ORDER_SERVICE_URL: https://order-service:8443
+  TLS_ENABLED: "true"
+  LOG_LEVEL: INFO
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: auth-service-config
+  namespace: acme-commerce
+data:
+  LISTEN_PORT: "8443"
+  TLS_ENABLED: "true"
+  LOG_LEVEL: INFO
+  DB_TIMEOUT_MS: "1500"
+  UPSTREAM_TIMEOUT_MS: "2000"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: acme-commerce
+data:
+  LISTEN_PORT: "8443"
+  TLS_ENABLED: "true"
+  ORDERS_TOPIC: orders.placed.v1
+  LOG_LEVEL: INFO
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payment-worker-config
+  namespace: acme-commerce
+data:
+  CONSUME_ORDERS_TOPIC: orders.placed.v1
+  PAYMENTS_TOPIC: payments.settled.v1
+  LOG_LEVEL: INFO
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notification-worker-config
+  namespace: acme-commerce
+data:
+  CONSUME_ORDERS_TOPIC: orders.placed.v1
+  CONSUME_PAYMENTS_TOPIC: payments.settled.v1
+  LOG_LEVEL: INFO

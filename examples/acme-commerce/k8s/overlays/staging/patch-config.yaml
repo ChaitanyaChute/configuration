@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway-config
+  namespace: acme-commerce
+data:
+  AUTH_SERVICE_URL: http://auth-service:8081
+  ORDER_SERVICE_URL: http://order-service:8080
+  TLS_ENABLED: "false"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: auth-service-config
+  namespace: acme-commerce
+data:
+  LISTEN_PORT: "8081"
+  TLS_ENABLED: "false"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: acme-commerce
+data:
+  LISTEN_PORT: "8080"
+  TLS_ENABLED: "false"

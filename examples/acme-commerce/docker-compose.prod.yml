@@ -1,0 +1,12 @@
+version: "3.9"
+
+services:
+  api-gateway:
+    environment:
+      AUTH_TIMEOUT_MS: "1500"
+      REPLICA_COUNT: "4"
+
+  payment-worker:
+    environment:
+      CONSUME_ORDERS_TOPIC: orders.placed.v1
+      REPLICA_COUNT: "2"

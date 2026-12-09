@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: order-service-config
+  namespace: acme-commerce
+data:
+  LISTEN_PORT: "8080"
+  TLS_ENABLED: "false"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: auth-service-config
+  namespace: acme-commerce
+data:
+  DB_TIMEOUT_MS: "4000"
+  UPSTREAM_TIMEOUT_MS: "4500"
