@@ -9,6 +9,9 @@ interface GraphExplorerProps {
   onSelectNode: (nodeId: string, label: string) => void;
 }
 
+const TRANSITION_CTL =
+  "transition-[background-color,border-color,color,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]";
+
 function edgeSeverity(edge: TopoEdge, findings: Finding[]): "critical" | "warn" | "ok" {
   const p = edge.props || {};
   if (edge.rel_type === "CALLS") {
@@ -45,18 +48,107 @@ function edgeSeverity(edge: TopoEdge, findings: Finding[]): "critical" | "warn" 
 function edgeLabelText(edge: TopoEdge, sev: "critical" | "warn" | "ok"): string {
   const p = edge.props || {};
   if (edge.rel_type === "CALLS" && (p.tls_mismatch || p.port_mismatch)) {
-    return "CALLS [TLS MISMATCH]";
+    return "CALLS · TLS mismatch";
   }
   if (edge.rel_type === "CALLS" && p.timeout_inversion) {
-    return "CALLS [TIMEOUT INV]";
+    return "CALLS · Timeout inv";
   }
   if (sev === "critical" && edge.rel_type === "SUBSCRIBES_TO") {
-    return "SUBSCRIBES [ORPHAN]";
+    return "SUBSCRIBES · Orphan";
   }
   if (sev === "warn" && edge.rel_type === "WRITES") {
-    return "WRITES [DUAL]";
+    return "WRITES · Dual";
   }
   return edge.rel_type;
+}
+
+interface PositionedNode {
+  id: string;
+  kind: string;
+  serviceKind: string;
+}
+
+/**
+ * Compute deterministic left-to-right architectural lanes so labels and nodes
+ * never pack onto a single colliding breadthfirst row.
+ */
+function computeFlowPositions(
+  nodes: PositionedNode[],
+  edges: { source: string; target: string; relType: string }[]
+): Record<string, { x: number; y: number }> {
+  const incomingCalls = new Set<string>();
+  const outgoingCalls = new Set<string>();
+  const neighbors = new Map<string, Set<string>>();
+
+  for (const n of nodes) neighbors.set(n.id, new Set());
+
+  for (const e of edges) {
+    neighbors.get(e.source)?.add(e.target);
+    neighbors.get(e.target)?.add(e.source);
+    if (e.relType === "CALLS") {
+      outgoingCalls.add(e.source);
+      incomingCalls.add(e.target);
+    }
+  }
+
+  const col0: PositionedNode[] = [];
+  const col1: PositionedNode[] = [];
+  const col2: PositionedNode[] = [];
+  const col3: PositionedNode[] = [];
+
+  for (const n of nodes) {
+    if (n.kind === "Service") {
+      if (n.serviceKind === "datastore" || n.serviceKind === "broker") {
+        col3.push(n);
+      } else if (outgoingCalls.has(n.id) && !incomingCalls.has(n.id)) {
+        col0.push(n);
+      } else {
+        col1.push(n);
+      }
+    } else if (n.kind === "Topic" || n.kind === "Table") {
+      col2.push(n);
+    } else {
+      col3.push(n);
+    }
+  }
+
+  col0.sort((a, b) => a.id.localeCompare(b.id));
+  col1.sort((a, b) => {
+    const aCalled = incomingCalls.has(a.id) ? 0 : 1;
+    const bCalled = incomingCalls.has(b.id) ? 0 : 1;
+    return aCalled - bCalled || a.id.localeCompare(b.id);
+  });
+
+  const positions: Record<string, { x: number; y: number }> = {};
+  const rowGap = 112;
+  const colX = [0, 280, 620, 920];
+
+  const placeColumn = (items: PositionedNode[], x: number) => {
+    const startY = -((items.length - 1) * rowGap) / 2;
+    items.forEach((item, idx) => {
+      positions[item.id] = { x, y: startY + idx * rowGap };
+    });
+  };
+
+  placeColumn(col0, colX[0]);
+  placeColumn(col1, colX[1]);
+
+  const avgNeighborY = (id: string) => {
+    const linked = Array.from(neighbors.get(id) ?? []);
+    const ys = linked
+      .map((nbr) => positions[nbr]?.y)
+      .filter((y): y is number => typeof y === "number");
+    if (ys.length === 0) return 0;
+    return ys.reduce((acc, v) => acc + v, 0) / ys.length;
+  };
+
+  col2.sort((a, b) => avgNeighborY(a.id) - avgNeighborY(b.id) || a.id.localeCompare(b.id));
+  placeColumn(col2, colX[2]);
+
+  col3.sort((a, b) => avgNeighborY(a.id) - avgNeighborY(b.id) || a.id.localeCompare(b.id));
+  placeColumn(col3, colX[3]);
+
+  return positions;
 }
 
 export default function GraphExplorer({
@@ -66,11 +158,13 @@ export default function GraphExplorer({
 }: GraphExplorerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cyRef = useRef<Core | null>(null);
-  const [layoutMode, setLayoutMode] = useState<"breadthfirst" | "cose">("breadthfirst");
+  const [layoutMode, setLayoutMode] = useState<"flow" | "cose">("flow");
   const [showDepends, setShowDepends] = useState(false);
 
-  const elements = useMemo<ElementDefinition[]>(() => {
-    if (!topology) return [];
+  const { elements, flowPositions } = useMemo(() => {
+    if (!topology) {
+      return { elements: [] as ElementDefinition[], flowPositions: {} as Record<string, { x: number; y: number }> };
+    }
     const flagged = new Set(topology.flagged_entities);
 
     const visibleNodes = topology.nodes.filter((n: TopoNode) => {
@@ -83,20 +177,30 @@ export default function GraphExplorer({
     });
     const nodeIds = new Set(visibleNodes.map((n) => n.id));
 
-    const nodeEls: ElementDefinition[] = visibleNodes.map((n) => ({
+    const nodeInputs: PositionedNode[] = visibleNodes.map((n) => ({
+      id: n.id,
+      kind: n.label,
+      serviceKind: String(n.props?.kind || "service"),
+    }));
+
+    const nodeEls: ElementDefinition[] = nodeInputs.map((n) => ({
       data: {
         id: n.id,
         label: n.id,
-        kind: n.label,
-        serviceKind: String(n.props?.kind || "service"),
+        kind: n.kind,
+        serviceKind: n.serviceKind,
         flagged: flagged.has(n.id) ? "yes" : "no",
       },
     }));
 
     const seenEdges = new Set<string>();
+    const edgeInputs: { source: string; target: string; relType: string }[] = [];
     const edgeEls: ElementDefinition[] = [];
     topology.edges.forEach((e, idx) => {
-      if (!showDepends && (e.rel_type === "DEPENDS_ON" || e.rel_type === "CONFIGURES" || e.rel_type === "PROVISIONED_BY")) {
+      if (
+        !showDepends &&
+        (e.rel_type === "DEPENDS_ON" || e.rel_type === "CONFIGURES" || e.rel_type === "PROVISIONED_BY")
+      ) {
         return;
       }
       if (!nodeIds.has(e.source) || !nodeIds.has(e.target)) return;
@@ -105,6 +209,7 @@ export default function GraphExplorer({
       seenEdges.add(sig);
 
       const sev = edgeSeverity(e, topology.findings);
+      edgeInputs.push({ source: e.source, target: e.target, relType: e.rel_type });
       edgeEls.push({
         data: {
           id: `e_${idx}_${sig}`,
@@ -117,7 +222,10 @@ export default function GraphExplorer({
       });
     });
 
-    return [...nodeEls, ...edgeEls];
+    return {
+      elements: [...nodeEls, ...edgeEls],
+      flowPositions: computeFlowPositions(nodeInputs, edgeInputs),
+    };
   }, [topology, showDepends]);
 
   useEffect(() => {
@@ -131,60 +239,80 @@ export default function GraphExplorer({
           selector: "node",
           style: {
             label: "data(label)",
-            color: "#e2e8f0",
+            color: "#ededed",
+            "font-family": '"IBM Plex Mono", ui-monospace, monospace',
             "font-size": "11px",
-            "font-weight": 600,
+            "font-weight": 500,
             "text-valign": "bottom",
-            "text-margin-y": 6,
-            "background-color": "#1e293b",
-            "border-width": 2,
+            "text-margin-y": 8,
+            "text-background-color": "#141415",
+            "text-background-opacity": 0.9,
+            "text-background-padding": "2px",
+            "background-color": "#19191b",
+            "border-width": 1.5,
             "border-color": "#38bdf8",
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             shape: "round-rectangle",
           },
         },
         {
           selector: 'node[kind = "Topic"]',
-          style: { shape: "hexagon", "border-color": "#22d3ee", "background-color": "#083344" },
+          style: { shape: "hexagon", "border-color": "#38bdf8", "background-color": "#19191b" },
         },
         {
           selector: 'node[kind = "Table"]',
-          style: { shape: "barrel", "border-color": "#4ade80", "background-color": "#052e16" },
+          style: { shape: "barrel", "border-color": "#4cc38a", "background-color": "#19191b" },
         },
         {
           selector: 'node[kind = "Secret"]',
-          style: { shape: "diamond", "border-color": "#f59e0b", "background-color": "#451a03" },
+          style: { shape: "diamond", "border-color": "#d99b26", "background-color": "#19191b" },
+        },
+        {
+          selector: 'node[serviceKind = "datastore"], node[serviceKind = "broker"]',
+          style: { shape: "barrel", "border-color": "#85858b", "background-color": "#19191b" },
         },
         {
           selector: 'node[flagged = "yes"]',
           style: {
-            "border-color": "#ef4444",
-            "border-width": 3,
-            "background-color": "#450a0a",
+            "border-color": "#e5484d",
+            "border-width": 2,
+            "background-color": "#241718",
           },
         },
         {
           selector: "node:selected",
           style: {
-            "border-color": "#ffffff",
-            "border-width": 3,
+            "border-color": "#ededed",
+            "border-width": 2.5,
+            "background-color": "#232325",
           },
         },
         {
           selector: "edge",
           style: {
-            width: 2,
-            "line-color": "#475569",
-            "target-arrow-color": "#475569",
+            width: 1.5,
+            "line-color": "#3f3f46",
+            "target-arrow-color": "#52525b",
             "target-arrow-shape": "triangle",
+            "arrow-scale": 0.85,
             "curve-style": "bezier",
+            "control-point-step-size": 44,
+            label: "",
+            "font-family": '"IBM Plex Mono", ui-monospace, monospace',
+            "font-size": "10px",
+            "font-weight": 400,
+            color: "#85858b",
+            "text-background-color": "#141415",
+            "text-background-opacity": 0.92,
+            "text-background-padding": "3px",
+          },
+        },
+        {
+          selector: 'edge[relType = "CALLS"], edge.focused',
+          style: {
             label: "data(label)",
-            "font-size": "9px",
-            color: "#94a3b8",
-            "text-background-color": "#020617",
-            "text-background-opacity": 0.85,
-            "text-background-padding": "2px",
+            color: "#a1a1a6",
           },
         },
         {
@@ -193,7 +321,7 @@ export default function GraphExplorer({
         },
         {
           selector: 'edge[relType = "PUBLISHES_TO"], edge[relType = "SUBSCRIBES_TO"]',
-          style: { "line-color": "#22d3ee", "target-arrow-color": "#22d3ee" },
+          style: { "line-color": "#38bdf8", "target-arrow-color": "#38bdf8" },
         },
         {
           selector: 'edge[relType = "READS"], edge[relType = "DEPENDS_ON"], edge[relType = "MOUNTS_SECRET"]',
@@ -202,28 +330,39 @@ export default function GraphExplorer({
         {
           selector: 'edge[severity = "warn"]',
           style: {
-            width: 3,
-            "line-color": "#f59e0b",
-            "target-arrow-color": "#f59e0b",
-            color: "#fbbf24",
+            label: "data(label)",
+            width: 2,
+            "line-color": "#d99b26",
+            "target-arrow-color": "#d99b26",
+            color: "#d99b26",
+            "font-weight": 500,
           },
         },
         {
           selector: 'edge[severity = "critical"]',
           style: {
-            width: 3.5,
-            "line-color": "#ef4444",
-            "target-arrow-color": "#ef4444",
-            color: "#fca5a5",
-            "font-weight": 700,
+            label: "data(label)",
+            width: 2.5,
+            "line-color": "#e5484d",
+            "target-arrow-color": "#e5484d",
+            color: "#e5484d",
+            "font-weight": 500,
           },
         },
       ],
       layout:
-        layoutMode === "breadthfirst"
-          ? { name: "breadthfirst", directed: true, spacingFactor: 1.9, padding: 36, avoidOverlap: true }
-          : { name: "cose", animate: false, nodeRepulsion: () => 28000, idealEdgeLength: () => 170, padding: 36 },
+        layoutMode === "flow"
+          ? { name: "preset", positions: flowPositions, padding: 44, fit: true }
+          : {
+              name: "cose",
+              animate: false,
+              nodeRepulsion: () => 32000,
+              idealEdgeLength: () => 180,
+              padding: 44,
+            },
     });
+
+    cy.fit(undefined, 44);
 
     cy.on("tap", "node", (evt) => {
       const data = evt.target.data();
@@ -235,55 +374,76 @@ export default function GraphExplorer({
       cy.destroy();
       cyRef.current = null;
     };
-  }, [elements, layoutMode, onSelectNode]);
+  }, [elements, flowPositions, layoutMode, onSelectNode]);
 
   useEffect(() => {
     const cy = cyRef.current;
-    if (!cy || !selectedNodeId) return;
+    if (!cy) return;
     cy.nodes().unselect();
+    cy.edges().removeClass("focused");
+    if (!selectedNodeId) return;
     const target = cy.getElementById(selectedNodeId);
     if (target && target.length > 0) {
       target.select();
+      target.connectedEdges().addClass("focused");
     }
   }, [selectedNodeId]);
 
   return (
-    <div className="relative flex h-full flex-col bg-slate-950">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-xs">
-        <div className="flex items-center gap-3 text-slate-300">
-          <span className="flex items-center gap-1.5 font-medium text-sky-400">
-            <Network className="h-3.5 w-3.5" /> Interactive Topology
-          </span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-red-500" /> Misconverged</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Coupling / Warning</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-cyan-400" /> Topic</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-green-400" /> Table</span>
-        </div>
+    <div className="relative flex h-full flex-col bg-[#141415]">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[#ededed]/[0.08] px-4 text-xs">
+        <span className="inline-flex items-center gap-2 text-[13px] font-medium text-[#ededed]">
+          <Network className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+          <span>Topology</span>
+        </span>
+
         <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 text-slate-400">
+          <label className="flex cursor-pointer items-center gap-2 whitespace-nowrap text-[#a1a1a6] transition-colors duration-150 ease-out hover:text-[#ededed]">
             <input
               type="checkbox"
               checked={showDepends}
               onChange={(e) => setShowDepends(e.target.checked)}
-              className="rounded border-slate-700 bg-slate-900"
+              className="h-3.5 w-3.5 rounded border-[#ededed]/[0.2] bg-[#19191b] accent-[#38bdf8] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]"
             />
-            Show Infra / depends_on
+            <span>Include infrastructure</span>
           </label>
           <button
-            onClick={() => setLayoutMode((m) => (m === "breadthfirst" ? "cose" : "breadthfirst"))}
-            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 hover:bg-slate-800"
+            onClick={() => setLayoutMode((m) => (m === "flow" ? "cose" : "flow"))}
+            className={`h-8 whitespace-nowrap rounded-lg border border-[#ededed]/[0.1] bg-[#232325] px-3 text-xs font-medium text-[#ededed] hover:border-[#ededed]/[0.18] ${TRANSITION_CTL}`}
           >
-            Layout: {layoutMode === "breadthfirst" ? "Flow" : "Force"}
+            Layout: {layoutMode === "flow" ? "Flow" : "Force"}
           </button>
           <button
-            onClick={() => cyRef.current?.fit(undefined, 28)}
-            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 hover:bg-slate-800"
+            onClick={() => cyRef.current?.fit(undefined, 44)}
+            className={`inline-flex h-8 whitespace-nowrap items-center gap-2 rounded-lg border border-[#ededed]/[0.1] bg-[#232325] px-3 text-xs font-medium text-[#ededed] hover:border-[#ededed]/[0.18] ${TRANSITION_CTL}`}
           >
-            <Maximize2 className="h-3 w-3" /> Fit
+            <Maximize2 className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+            <span>Fit</span>
           </button>
         </div>
       </div>
-      <div ref={containerRef} className="flex-1" />
+
+      <div className="relative min-h-0 flex-1">
+        <div ref={containerRef} className="h-full w-full" />
+        <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-4 rounded-lg border border-[#ededed]/[0.08] bg-[#0f0f10]/90 px-3 py-2 text-xs text-[#a1a1a6]">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#e5484d]" />
+            Misconverged
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#d99b26]" />
+            Warning
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#38bdf8]" />
+            Topic
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[#4cc38a]" />
+            Table
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

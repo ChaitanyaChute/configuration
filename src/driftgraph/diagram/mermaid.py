@@ -1,5 +1,3 @@
-"""Convert Relate topology subgraphs into live Mermaid flowcharts."""
-
 from __future__ import annotations
 
 import re
@@ -142,13 +140,13 @@ def generate_mermaid(
         if highlight_issues and is_broken:
             color = "#ef4444" if "MISMATCH" in label or "ORPHAN" in label else "#f59e0b"
             broken_link_styles.append(
-                f"  linkStyle {link_idx} stroke:{color},stroke-width:3px,color:{color};"
+                f"  linkStyle {link_idx} stroke:{color},color:{color},stroke-width:3px"
             )
         link_idx += 1
 
     if highlight_issues:
         lines.append(
-            "  classDef flagged fill:#3f1d2b,stroke:#ef4444,color:#fecaca,stroke-width:2px;"
+            "  classDef flagged fill:#3f1d2b,stroke:#ef4444,color:#fecaca,stroke-width:2px"
         )
         for n in nodes:
             if n["id"] in flagged:

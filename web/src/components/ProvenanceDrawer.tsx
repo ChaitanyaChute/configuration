@@ -13,6 +13,9 @@ interface ProvenanceDrawerProps {
   onSelectNode: (id: string, label: string) => void;
 }
 
+const TRANSITION_ROW =
+  "transition-[background-color,border-color,color,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]";
+
 export default function ProvenanceDrawer({
   env,
   selectedNode,
@@ -26,11 +29,13 @@ export default function ProvenanceDrawer({
 }: ProvenanceDrawerProps) {
   if (!selectedNode) {
     return (
-      <div className="flex h-full flex-col items-center justify-center p-6 text-center text-xs text-slate-400">
-        <Layers className="mb-2 h-8 w-8 text-slate-600" />
-        <p className="font-medium text-slate-300">Click any node or finding</p>
-        <p className="mt-1">
-          Inspect exact config override provenance (<code className="text-sky-400">OVERRIDES</code> chains) and 1–2 hop blast radius.
+      <div className="flex h-full flex-col items-center justify-center p-6 text-center">
+        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg border border-[#ededed]/[0.08] bg-[#19191b]">
+          <Layers className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+        </div>
+        <p className="text-[13px] font-medium text-[#ededed]">Select a node or finding</p>
+        <p className="mt-1 max-w-[240px] text-xs leading-5 text-[#85858b]">
+          Inspect <code className="font-mono text-[#a1a1a6]">OVERRIDES</code> provenance and 1–2 hop blast radius
         </p>
       </div>
     );
@@ -39,71 +44,89 @@ export default function ProvenanceDrawer({
   const nodeFindings = findings.filter((f) => f.entities.includes(selectedNode.id));
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto bg-slate-900/60 p-4 text-xs">
-      <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
-        <div>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-sky-400">
-            {selectedNode.label}
-          </span>
-          <h2 className="mt-1 text-base font-semibold text-white">{selectedNode.id}</h2>
+    <div className="flex h-full flex-col overflow-y-auto bg-[#0f0f10] p-4 text-xs">
+      <div className="mb-4 flex items-start justify-between gap-3 border-b border-[#ededed]/[0.08] pb-3">
+        <div className="min-w-0">
+          <div className="text-xs text-[#85858b]">{selectedNode.label}</div>
+          <h2 className="mt-1 truncate text-base font-medium text-[#ededed]">
+            {selectedNode.id}
+          </h2>
         </div>
-        <span className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300">
+        <span className="shrink-0 rounded border border-[#ededed]/[0.08] bg-[#19191b] px-2 py-1 font-mono text-xs text-[#a1a1a6]">
           env: {env}
         </span>
       </div>
 
       {nodeFindings.length > 0 && (
         <div className="mb-4 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold text-red-400">
-            <ShieldAlert className="h-3.5 w-3.5" /> Active Findings ({nodeFindings.length})
+          <div className="flex items-center justify-between text-xs font-medium text-[#e5484d]">
+            <span className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4" strokeWidth={1.5} />
+              <span>Active findings</span>
+            </span>
+            <span className="font-mono tabular-nums text-[#85858b]">{nodeFindings.length}</span>
           </div>
           {nodeFindings.map((f) => (
-            <div key={f.id} className="rounded border border-red-900/70 bg-red-950/40 p-2.5">
-              <div className="font-semibold text-red-200">{f.title}</div>
-              <div className="mt-0.5 text-red-300/80">{f.detail}</div>
+            <div
+              key={f.id}
+              className="rounded-lg border border-[#e5484d]/25 bg-[#1d1516] p-3"
+            >
+              <div className="text-[13px] font-medium leading-5 text-[#ededed]">{f.title}</div>
+              <div className="mt-1 text-xs leading-4 text-[#a1a1a6]">{f.detail}</div>
             </div>
           ))}
         </div>
       )}
 
       {selectedKey && provenance.length > 0 && (
-        <div className="mb-4 rounded-lg border border-sky-900/60 bg-slate-950/90 p-3">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-semibold text-sky-300">
-              OVERRIDES Chain: <code className="text-white">{selectedKey}</code>
+        <div className="mb-4 rounded-xl border border-[#ededed]/[0.08] bg-[#19191b] p-3">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <span className="truncate text-xs font-medium text-[#ededed]">
+              Overrides · <code className="font-mono text-[#38bdf8]">{selectedKey}</code>
             </span>
-            <span className="text-[10px] text-slate-400">{provenance.length} layers</span>
+            <span className="shrink-0 font-mono text-xs tabular-nums text-[#85858b]">
+              {provenance.length} layers
+            </span>
           </div>
-          <div className="space-y-2">
+
+          <div className="relative space-y-2 pl-5 before:absolute before:bottom-3 before:left-[6px] before:top-3 before:w-px before:bg-[#ededed]/[0.1]">
             {provenance.map((row, idx) => (
               <div
                 key={`${row.source_file}-${row.line}-${idx}`}
-                className={`rounded border p-2 ${
+                className={`relative rounded-lg border p-3 ${
                   row.is_winner
-                    ? "border-emerald-600/60 bg-emerald-950/30"
-                    : "border-slate-800 bg-slate-900/70 opacity-75"
+                    ? "border-[#4cc38a]/30 bg-[#151e19]"
+                    : "border-[#ededed]/[0.06] bg-[#141415]"
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <span
+                  aria-hidden="true"
+                  className={`absolute -left-[18px] top-4 h-2 w-2 rounded-full border ${
+                    row.is_winner
+                      ? "border-[#4cc38a] bg-[#4cc38a]"
+                      : "border-[#85858b] bg-[#19191b]"
+                  }`}
+                />
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      row.is_winner
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-slate-800 text-slate-400"
+                    className={`font-medium ${
+                      row.is_winner ? "text-[#4cc38a]" : "text-[#85858b]"
                     }`}
                   >
-                    {row.is_winner ? "ACTIVE" : "OVERRIDDEN"}
+                    {row.is_winner ? "Active" : "Overridden"}
                   </span>
-                  <span className="text-[11px] text-slate-400">
-                    {row.layer_name} (rank {row.layer_rank})
+                  <span className="font-mono tabular-nums text-[#85858b]">
+                    {row.layer_name} · r{row.layer_rank}
                   </span>
                 </div>
-                <div className="mt-1 font-mono text-sm font-semibold text-white">
+                <div className="mt-1 break-all font-mono text-[13px] font-medium text-[#ededed]">
                   {row.value}
                 </div>
-                <div className="mt-1 flex items-center gap-1 text-[11px] text-slate-400">
-                  <FileCode2 className="h-3 w-3" />
-                  {row.source_file}:{row.line}
+                <div className="mt-2 flex items-center gap-2 font-mono text-xs tabular-nums text-[#85858b]">
+                  <FileCode2 className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                  <span className="truncate">
+                    {row.source_file}:{row.line}
+                  </span>
                 </div>
               </div>
             ))}
@@ -113,54 +136,70 @@ export default function ProvenanceDrawer({
 
       {configs.length > 0 && (
         <div className="mb-4">
-          <div className="mb-1.5 font-semibold text-slate-300">
-            Resolved Config Keys ({configs.length}) — click to trace
+          <div className="mb-2 flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+            <span>Config keys</span>
+            <span className="font-mono tabular-nums text-[#85858b]">{configs.length}</span>
           </div>
-          <div className="space-y-1">
-            {configs.map((cfg) => (
-              <button
-                key={cfg.key}
-                onClick={() => onSelectKey(cfg.key)}
-                className={`flex w-full items-center justify-between rounded border px-2.5 py-1.5 text-left transition ${
-                  selectedKey === cfg.key
-                    ? "border-sky-500 bg-sky-950/40"
-                    : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
-                }`}
-              >
-                <div className="min-w-0 pr-2">
-                  <div className="truncate font-mono font-medium text-slate-200">{cfg.key}</div>
-                  <div className="truncate text-[10px] text-slate-400">
+          <div className="space-y-2">
+            {configs.map((cfg) => {
+              const isSelected = selectedKey === cfg.key;
+              return (
+                <button
+                  key={cfg.key}
+                  onClick={() => onSelectKey(cfg.key)}
+                  className={`flex w-full flex-col gap-1 rounded-lg border px-3 py-2 text-left ${TRANSITION_ROW} ${
+                    isSelected
+                      ? "border-[#38bdf8]/40 bg-[#232325] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                      : "border-[#ededed]/[0.08] bg-[#19191b] hover:border-[#ededed]/[0.14] hover:bg-[#1f1f22]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-xs font-medium text-[#ededed]">
+                      {cfg.key}
+                    </span>
+                    {cfg.override_depth > 1 && (
+                      <span className="shrink-0 font-mono text-xs tabular-nums text-[#d99b26]">
+                        {cfg.override_depth} layers
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={`break-all font-mono text-xs tabular-nums ${
+                      isSelected ? "text-[#38bdf8]" : "text-[#a1a1a6]"
+                    }`}
+                  >
+                    {cfg.effective_value}
+                  </div>
+                  <div className="truncate font-mono text-xs tabular-nums text-[#85858b]">
                     {cfg.effective_source}:{cfg.effective_line}
                   </div>
-                </div>
-                <div className="text-right">
-                  <div className="font-mono text-sky-300">{cfg.effective_value}</div>
-                  {cfg.override_depth > 1 && (
-                    <div className="text-[10px] text-amber-400">
-                      {cfg.override_depth} layers
-                    </div>
-                  )}
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
       {blastRadius.length > 0 && (
         <div>
-          <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-amber-300">
-            <Flame className="h-3.5 w-3.5" /> Blast Radius (1–2 Hops)
+          <div className="mb-2 flex items-center justify-between text-xs font-medium text-[#a1a1a6]">
+            <span className="flex items-center gap-2">
+              <Flame className="h-4 w-4 text-[#85858b]" strokeWidth={1.5} />
+              <span>Blast radius</span>
+            </span>
+            <span className="font-mono text-[#85858b]">1–2 hops</span>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {blastRadius.map((b) => (
               <button
                 key={`${b.kind}-${b.name}`}
                 onClick={() => onSelectNode(b.name, b.kind)}
-                className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] hover:border-sky-500"
+                className={`rounded-lg border border-[#ededed]/[0.08] bg-[#19191b] px-3 py-2 text-left text-xs hover:border-[#ededed]/[0.18] hover:bg-[#232325] ${TRANSITION_ROW}`}
               >
-                <span className="text-slate-400">{b.hops}h {b.kind}:</span>{" "}
-                <span className="font-medium text-slate-100">{b.name}</span>
+                <span className="font-mono tabular-nums text-[#85858b]">
+                  {b.hops} hop · {b.kind}{" "}
+                </span>
+                <span className="font-medium text-[#ededed]">{b.name}</span>
               </button>
             ))}
           </div>
