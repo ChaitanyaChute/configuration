@@ -1,5 +1,3 @@
-"""MCP stdio server exposing DriftGraph Relate queries to AI coding agents."""
-
 from __future__ import annotations
 
 from pathlib import Path

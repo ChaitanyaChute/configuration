@@ -1,5 +1,3 @@
-"""Snapshot and repository diff engine for PR drift gating."""
-
 from __future__ import annotations
 
 from pathlib import Path

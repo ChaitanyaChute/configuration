@@ -1,12 +1,10 @@
-"""FastAPI backend exposing DriftGraph Relate queries and serving the compiled Web UI."""
-
 from __future__ import annotations
-
+import atexit
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 import re
-import threading
 from pathlib import Path
 from typing import Any, Union
-
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -39,22 +37,25 @@ class CypherRequest(BaseModel):
 
 
 class _GraphStore:
-    """Thread-safe wrapper over either a .rl file or an ingested :memory: repo."""
+    """Thread-affine safe wrapper running all Relate calls on one dedicated thread."""
 
     def __init__(self, target: Union[str, Path]) -> None:
         self.target = Path(target)
-        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="relate-db")
         self._mem_conn = None
 
         if self.target.is_dir():
-            _, self._mem_conn = ingest_repository(
-                self.target, ":memory:", close_conn=False
-            )
+            def _init_mem():
+                _, conn = ingest_repository(self.target, ":memory:", close_conn=False)
+                return conn
+
+            self._mem_conn = self._executor.submit(_init_mem).result()
         elif not self.target.exists():
             raise FileNotFoundError(f"DriftGraph target not found: {self.target}")
+        atexit.register(self.close)
 
     def run(self, fn):
-        with self._lock:
+        def _exec():
             if self._mem_conn is not None:
                 return fn(self._mem_conn)
             conn = open_db(self.target, reset=False)
@@ -62,6 +63,22 @@ class _GraphStore:
                 return fn(conn)
             finally:
                 conn.close()
+
+        return self._executor.submit(_exec).result()
+
+    def close(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        if self._mem_conn is not None:
+            def _close_conn():
+                self._mem_conn.close()
+                self._mem_conn = None
+            try:
+                self._executor.submit(_close_conn).result()
+            except Exception:
+                pass
+        self._executor.shutdown(wait=True)
 
 
 def _find_static_dir() -> Path | None:
@@ -77,10 +94,19 @@ def _find_static_dir() -> Path | None:
 def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAPI:
     """Create the FastAPI application bound to a .rl database or repo directory."""
     store = _GraphStore(target)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            store.close()
+
     app = FastAPI(
         title="DriftGraph API",
         description="Config misconvergence & living architecture graph powered by Relate",
         version="0.1.0",
+        lifespan=lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
