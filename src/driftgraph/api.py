@@ -23,6 +23,7 @@ from driftgraph.db.queries import (
 )
 from driftgraph.db.schema import open_db
 from driftgraph.diagram.mermaid import generate_mermaid
+from driftgraph.mcp_server import create_mcp_server
 from driftgraph.resolver import ingest_repository
 
 WRITE_CYPHER_RE = re.compile(
@@ -94,11 +95,26 @@ def _find_static_dir() -> Path | None:
 def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAPI:
     """Create the FastAPI application bound to a .rl database or repo directory."""
     store = _GraphStore(target)
+    mcp_server = create_mcp_server(target)
+    mcp_http_app = (
+        mcp_server.streamable_http_app(
+            streamable_http_path="/mcp",
+            host="0.0.0.0",
+            stateless_http=True,
+            json_response=True,
+        )
+        if hasattr(mcp_server, "streamable_http_app")
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
-            yield
+            if mcp_http_app is not None:
+                async with mcp_http_app.router.lifespan_context(mcp_http_app):
+                    yield
+            else:
+                yield
         finally:
             store.close()
 
@@ -113,6 +129,7 @@ def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAP
         allow_origins=["*"],
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
     )
 
     @app.get("/api/health")
@@ -246,5 +263,8 @@ def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAP
                     "docs": "/docs",
                 }
             )
+
+    if mcp_http_app is not None:
+        app.router.routes.extend(mcp_http_app.routes)
 
     return app

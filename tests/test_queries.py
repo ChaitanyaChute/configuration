@@ -81,6 +81,13 @@ def test_api_and_mcp_server():
         assert client.get("/api/topology?env=prod").json()["env"] == "prod"
         assert "flowchart LR" in client.get("/api/mermaid?env=prod").json()["mermaid"]
         assert client.post("/api/cypher", json={"cypher": "MATCH (n) DETACH DELETE n"}).status_code == 400
+        mcp_res = client.post(
+            "/mcp",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_res.status_code == 200
+        assert len(mcp_res.json()["result"]["tools"]) == 7
 
     server = create_mcp_server(REPO)
     tools = asyncio.run(server.list_tools())
