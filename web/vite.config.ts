@@ -4,8 +4,9 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   build: {
-    outDir: "../src/driftgraph/static",
+    outDir: process.env.VERCEL ? "dist" : "../src/driftgraph/static",
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1200,
   },
   server: {
     proxy: {
