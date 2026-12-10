@@ -87,8 +87,8 @@ def test_api_and_mcp_server():
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         )
         assert mcp_res.status_code == 200
-        assert len(mcp_res.json()["result"]["tools"]) == 7
+        assert len(mcp_res.json()["result"]["tools"]) == 8
 
     server = create_mcp_server(REPO)
     tools = asyncio.run(server.list_tools())
-    assert len(tools) == 7
+    assert len(tools) == 8

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Any, Union
 
@@ -104,6 +105,45 @@ def create_mcp_server(target: Union[str, Path] = "examples/acme-commerce.rl") ->
             return generate_mermaid(conn, env=env)
         finally:
             conn.close()
+
+    @mcp.tool()
+    def analyze_config_files(files: dict[str, str], env: str = "prod") -> dict[str, Any]:
+        """Analyze another project's config files ({relative_path: content}) in an ephemeral :memory: Relate graph."""
+        if not files:
+            raise ValueError("Provide at least one config file in `files`.")
+        if len(files) > 100 or sum(len(v) for v in files.values()) > 2_000_000:
+            raise ValueError("Payload exceeds limit (max 100 files or 2MB total).")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            for raw_path, content in files.items():
+                rel = Path(raw_path.replace("\\", "/"))
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise ValueError(f"Invalid relative path: {raw_path}")
+                dest = (root / rel).resolve()
+                dest.relative_to(root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+
+            res, conn = ingest_repository(root, ":memory:", close_conn=False)
+            assert conn is not None
+            try:
+                env_filter = None if env in {"", "all"} else env
+                findings, executed = run_all_checks(conn, env=env_filter)
+                return {
+                    "summary": {
+                        "services": res.resolve_stats.services,
+                        "config_keys": res.resolve_stats.config_keys,
+                        "assignments": res.resolve_stats.assignments,
+                        "override_edges": res.resolve_stats.override_edges,
+                    },
+                    "findings_count": len(findings),
+                    "findings": [f.to_dict() for f in findings],
+                    "mermaid": generate_mermaid(conn, env=env or "prod"),
+                    "cypher_queries": {k: v.cypher for k, v in executed.items()},
+                }
+            finally:
+                conn.close()
 
     return mcp
 
