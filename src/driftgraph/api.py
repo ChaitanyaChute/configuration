@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 import re
 from pathlib import Path
 from typing import Any, Union
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +30,25 @@ WRITE_CYPHER_RE = re.compile(
     r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|LOAD\s+CSV)\b",
     re.IGNORECASE,
 )
+
+
+class _McpSubdomainMiddleware:
+    """Route `mcp.*` root `/` MCP requests directly to `/mcp`."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") == "/":
+            headers = dict(scope.get("headers") or [])
+            host = headers.get(b"host", b"").decode("latin1").lower()
+            method = scope.get("method", "GET").upper()
+            accept = headers.get(b"accept", b"").decode("latin1").lower()
+            if host.startswith("mcp.") and (method != "GET" or "text/event-stream" in accept):
+                scope = dict(scope)
+                scope["path"] = "/mcp"
+                scope["raw_path"] = b"/mcp"
+        await self.app(scope, receive, send)
 
 
 class CypherRequest(BaseModel):
@@ -131,6 +150,7 @@ def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAP
         allow_headers=["*"],
         expose_headers=["Mcp-Session-Id"],
     )
+    app.add_middleware(_McpSubdomainMiddleware)
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -250,19 +270,29 @@ def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAP
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-        @app.get("/")
-        def serve_index():
-            return FileResponse(static_dir / "index.html")
-    else:
-
-        @app.get("/")
-        def no_ui():
+    @app.get("/")
+    def serve_root(request: Request):
+        host = request.headers.get("host", "").lower()
+        if host.startswith("mcp."):
             return JSONResponse(
                 {
-                    "message": "DriftGraph API is running. Build web/ to serve the interactive UI.",
-                    "docs": "/docs",
+                    "service": "DriftGraph MCP Server",
+                    "transport": "streamable-http",
+                    "endpoint": "/mcp",
+                    "root_alias": "/",
                 }
             )
+        if static_dir is None:
+            return JSONResponse(
+                {
+                    "service": "DriftGraph API",
+                    "status": "ok",
+                    "health": "/api/health",
+                    "docs": "/docs",
+                    "mcp": "/mcp",
+                }
+            )
+        return FileResponse(static_dir / "index.html")
 
     if mcp_http_app is not None:
         app.router.routes.extend(mcp_http_app.routes)
