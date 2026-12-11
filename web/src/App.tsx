@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, GitCompare, Network, ShieldCheck, Terminal, Workflow } from "lucide-react";
+import { AlertTriangle, FlaskConical, GitCompare, Network, ShieldCheck, Terminal, Workflow } from "lucide-react";
 import {
+  AnalyzeResponse,
   BlastRow,
   DriftRow,
   Finding,
@@ -14,8 +15,9 @@ import CypherDrawer from "./components/CypherDrawer";
 import GraphExplorer from "./components/GraphExplorer";
 import MermaidView from "./components/MermaidView";
 import ProvenanceDrawer from "./components/ProvenanceDrawer";
+import SandboxView, { DEFAULT_SANDBOX_FILES } from "./components/SandboxView";
 
-type Tab = "graph" | "mermaid" | "drift" | "cypher";
+type Tab = "graph" | "mermaid" | "drift" | "cypher" | "sandbox";
 
 const TRANSITION_BTN =
   "transition-[background-color,border-color,color,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]";
@@ -36,33 +38,97 @@ export default function App() {
   const [blastRadius, setBlastRadius] = useState<BlastRow[]>([]);
   const [executedCypher, setExecutedCypher] = useState<Record<string, string>>({});
 
+  const [sandboxFiles, setSandboxFiles] = useState<Record<string, string>>(DEFAULT_SANDBOX_FILES);
+  const [sandboxData, setSandboxData] = useState<AnalyzeResponse | null>(null);
+  const [sandboxRunning, setSandboxRunning] = useState(false);
+  const [sandboxError, setSandboxError] = useState<string | null>(null);
+
+  const loadStoreBase = useCallback(async () => {
+    const [s, d] = await Promise.all([
+      api.summary(),
+      api.drift("staging", "prod").catch(() => ({ cypher: "", rows: [] as DriftRow[] })),
+    ]);
+    setSummary(s);
+    setDriftRows(d.rows);
+    if (s.environments.length > 0 && !s.environments.includes(env)) {
+      setEnv(s.environments[0]);
+    }
+  }, [env]);
+
   useEffect(() => {
-    api.summary().then((s) => {
-      setSummary(s);
-      if (s.environments.length > 0 && !s.environments.includes(env)) {
-        setEnv(s.environments[0]);
-      }
-    });
-    api.drift("staging", "prod").then((d) => setDriftRows(d.rows)).catch(() => {});
+    void loadStoreBase();
   }, []);
 
   useEffect(() => {
+    if (sandboxData) return;
     api.topology(env).then((t) => {
       setTopology(t);
       setExecutedCypher(t.cypher || {});
     });
     api.mermaid(env).then((m) => setMermaidCode(m.mermaid));
-  }, [env]);
+  }, [env, sandboxData]);
+
+  const applySandboxResult = useCallback((res: AnalyzeResponse) => {
+    setSandboxData(res);
+    setSummary(res.summary);
+    setTopology(res.topology);
+    setMermaidCode(res.mermaid);
+    setDriftRows(res.drift);
+    setExecutedCypher(res.topology.cypher || {});
+    setSelectedFindingId(null);
+    setSelectedNode(null);
+    setSelectedKey(null);
+    setConfigs([]);
+    setProvenance([]);
+    setBlastRadius([]);
+    if (res.active_env) {
+      setEnv(res.active_env);
+    }
+  }, []);
+
+  const handleAnalyzeSandbox = useCallback(
+    async (overrideFiles?: Record<string, string>, targetEnv?: string) => {
+      const filesToRun = overrideFiles || sandboxFiles;
+      const envToRun = targetEnv || env || "prod";
+      setSandboxRunning(true);
+      setSandboxError(null);
+      try {
+        const res = await api.analyze(filesToRun, envToRun);
+        applySandboxResult(res);
+      } catch (err) {
+        setSandboxError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSandboxRunning(false);
+      }
+    },
+    [sandboxFiles, env, applySandboxResult]
+  );
+
+  const handleResetToStore = useCallback(async () => {
+    setSandboxData(null);
+    setSandboxError(null);
+    setSelectedFindingId(null);
+    setSelectedNode(null);
+    setSelectedKey(null);
+    setConfigs([]);
+    setProvenance([]);
+    setBlastRadius([]);
+    await loadStoreBase();
+  }, [loadStoreBase]);
 
   const handleSelectKey = useCallback(
     async (service: string, key: string, targetEnv: string) => {
       const activeEnv = targetEnv === "all" ? "prod" : targetEnv;
       setSelectedKey(key);
+      if (sandboxData) {
+        setProvenance(sandboxData.provenance[`${service}:${key}`] || []);
+        return;
+      }
       const res = await api.provenance(service, key, activeEnv);
       setProvenance(res.rows);
       setExecutedCypher((prev) => ({ ...prev, provenance: res.cypher }));
     },
-    []
+    [sandboxData]
   );
 
   const handleSelectNode = useCallback(
@@ -71,6 +137,21 @@ export default function App() {
       setSelectedNode({ id: nodeId, label });
       setProvenance([]);
       setSelectedKey(null);
+
+      if (sandboxData) {
+        const svcCfgs = label === "Service" ? sandboxData.service_configs[nodeId] || [] : [];
+        setConfigs(svcCfgs);
+        setBlastRadius(sandboxData.blast_radius[nodeId] || []);
+        const autoKey =
+          preferredKey && svcCfgs.some((r) => r.key === preferredKey)
+            ? preferredKey
+            : svcCfgs[0]?.key;
+        if (autoKey && label === "Service") {
+          setSelectedKey(autoKey);
+          setProvenance(sandboxData.provenance[`${nodeId}:${autoKey}`] || []);
+        }
+        return;
+      }
 
       const [cfgRes, blastRes] = await Promise.all([
         label === "Service"
@@ -95,7 +176,7 @@ export default function App() {
         await handleSelectKey(nodeId, autoKey, activeEnv);
       }
     },
-    [env, handleSelectKey]
+    [env, handleSelectKey, sandboxData]
   );
 
   const handleSelectFinding = async (f: Finding) => {
@@ -137,6 +218,25 @@ export default function App() {
             <span>DriftGraph</span>
           </div>
 
+          <span
+            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+              sandboxData
+                ? "border-[#38bdf8]/40 bg-[#38bdf8]/10 text-[#7dd3fc]"
+                : "border-[#ededed]/[0.08] bg-[#19191b] text-[#85858b]"
+            }`}
+          >
+            {sandboxData ? ":memory: sandbox" : "acme-commerce.rl"}
+          </span>
+
+          {sandboxData && (
+            <button
+              onClick={() => void handleResetToStore()}
+              className="text-xs text-[#85858b] underline-offset-2 hover:text-[#ededed] hover:underline"
+            >
+              Reset
+            </button>
+          )}
+
           {summary && (
             <div className="hidden items-center gap-3 border-l border-[#ededed]/[0.08] pl-4 font-mono text-xs tabular-nums text-[#85858b] md:flex">
               <span>{summary.counts.services} services</span>
@@ -146,7 +246,7 @@ export default function App() {
               <span>{summary.counts.assignments} assignments</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-2 text-[#ededed]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#e5484d]" />
+                <span className={`h-1.5 w-1.5 rounded-full ${findingsCount > 0 ? "bg-[#e5484d]" : "bg-emerald-400"}`} />
                 {findingsCount} findings
               </span>
             </div>
@@ -161,7 +261,13 @@ export default function App() {
             <select
               id="env-select"
               value={env}
-              onChange={(e) => setEnv(e.target.value)}
+              onChange={(e) => {
+                const nextEnv = e.target.value;
+                setEnv(nextEnv);
+                if (sandboxData) {
+                  void handleAnalyzeSandbox(undefined, nextEnv);
+                }
+              }}
               className="h-8 rounded-lg border border-[#ededed]/[0.1] bg-[#19191b] px-3 font-mono text-xs leading-8 text-[#ededed] transition-colors duration-150 ease-out hover:border-[#ededed]/[0.18] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]"
             >
               {(summary?.environments || ["prod", "staging"]).map((e) => (
@@ -182,6 +288,7 @@ export default function App() {
               { id: "mermaid" as Tab, label: "Mermaid", icon: Workflow },
               { id: "drift" as Tab, label: "Env Drift", icon: GitCompare },
               { id: "cypher" as Tab, label: "Cypher", icon: Terminal },
+              { id: "sandbox" as Tab, label: "Try Configs", icon: FlaskConical },
             ].map(({ id, label, icon: Icon }) => {
               const active = tab === id;
               return (
@@ -216,31 +323,37 @@ export default function App() {
           </div>
 
           <div className="space-y-2">
-            {(topology?.findings || []).map((f) => {
-              const meta = sevMeta(f.severity);
-              const isSelected = selectedFindingId === f.id;
-              return (
-                <button
-                  key={f.id}
-                  onClick={() => void handleSelectFinding(f)}
-                  className={`w-full rounded-lg border p-3 text-left ${TRANSITION_BTN} ${
-                    isSelected
-                      ? "border-[#ededed]/[0.16] bg-[#232325] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                      : "border-[#ededed]/[0.08] bg-[#19191b] hover:border-[#ededed]/[0.14] hover:bg-[#1f1f22]"
-                  }`}
-                >
-                  <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-                    <span className={`inline-flex items-center gap-2 font-medium ${meta.text}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                      {meta.label}
-                    </span>
-                    <span className="font-mono text-xs text-[#85858b]">{f.env}</span>
-                  </div>
-                  <div className="text-[13px] font-medium leading-5 text-[#ededed]">{f.title}</div>
-                  <div className="mt-1 text-xs leading-4 text-[#85858b]">{f.detail}</div>
-                </button>
-              );
-            })}
+            {(topology?.findings || []).length === 0 ? (
+              <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+                Zero misconvergence issues detected in {env}.
+              </div>
+            ) : (
+              (topology?.findings || []).map((f) => {
+                const meta = sevMeta(f.severity);
+                const isSelected = selectedFindingId === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    onClick={() => void handleSelectFinding(f)}
+                    className={`w-full rounded-lg border p-3 text-left ${TRANSITION_BTN} ${
+                      isSelected
+                        ? "border-[#ededed]/[0.16] bg-[#232325] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                        : "border-[#ededed]/[0.08] bg-[#19191b] hover:border-[#ededed]/[0.14] hover:bg-[#1f1f22]"
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                      <span className={`inline-flex items-center gap-2 font-medium ${meta.text}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+                        {meta.label}
+                      </span>
+                      <span className="font-mono text-xs text-[#85858b]">{f.env}</span>
+                    </div>
+                    <div className="text-[13px] font-medium leading-5 text-[#ededed]">{f.title}</div>
+                    <div className="mt-1 text-xs leading-4 text-[#85858b]">{f.detail}</div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </aside>
 
@@ -314,7 +427,26 @@ export default function App() {
               </div>
             </div>
           )}
-          {tab === "cypher" && <CypherDrawer executedCypher={executedCypher} />}
+          {tab === "cypher" && (
+            <CypherDrawer
+              executedCypher={executedCypher}
+              sandboxFiles={sandboxData ? sandboxFiles : null}
+            />
+          )}
+          {tab === "sandbox" && (
+            <SandboxView
+              files={sandboxFiles}
+              activeEnv={env}
+              isSandboxActive={Boolean(sandboxData)}
+              running={sandboxRunning}
+              error={sandboxError}
+              findingsCount={findingsCount}
+              onChangeFiles={setSandboxFiles}
+              onAnalyze={(nextFiles) => handleAnalyzeSandbox(nextFiles)}
+              onResetToStore={() => void handleResetToStore()}
+              onOpenGraph={() => setTab("graph")}
+            />
+          )}
         </main>
 
         <aside className="w-full shrink-0 border-t border-[#ededed]/[0.08] bg-[#0f0f10] lg:w-[320px] lg:overflow-hidden lg:border-l lg:border-t-0">

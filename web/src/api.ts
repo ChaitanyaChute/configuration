@@ -99,6 +99,18 @@ export interface CypherRunResponse {
   rows: Record<string, unknown>[];
 }
 
+export interface AnalyzeResponse {
+  mode: "memory";
+  active_env: string;
+  summary: SummaryResponse;
+  topology: TopologyResponse;
+  mermaid: string;
+  drift: DriftRow[];
+  service_configs: Record<string, ServiceConfigRow[]>;
+  provenance: Record<string, ProvenanceRow[]>;
+  blast_radius: Record<string, BlastRow[]>;
+}
+
 const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -134,10 +146,20 @@ export const api = {
     fetchJson<{ env: string; mermaid: string }>(
       `/api/mermaid?env=${encodeURIComponent(env)}`
     ),
-  runCypher: (cypher: string, params: Record<string, unknown> = {}) =>
+  runCypher: (
+    cypher: string,
+    params: Record<string, unknown> = {},
+    files?: Record<string, string>
+  ) =>
     fetchJson<CypherRunResponse>("/api/cypher", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cypher, params }),
+      body: JSON.stringify({ cypher, params, files: files || null }),
+    }),
+  analyze: (files: Record<string, string>, env: string) =>
+    fetchJson<AnalyzeResponse>("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ files, env }),
     }),
 };

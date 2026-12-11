@@ -89,6 +89,18 @@ def test_api_and_mcp_server():
         assert mcp_res.status_code == 200
         assert len(mcp_res.json()["result"]["tools"]) == 8
 
+        broken_files = {
+            "docker-compose.yml": "services:\n  web:\n    environment:\n      API_URL: https://api:8443\n      TLS_ENABLED: \"true\"\n  api:\n    environment:\n      LISTEN_PORT: \"8080\"\n      TLS_ENABLED: \"false\"\n",
+        }
+        an_bad = client.post("/api/analyze", json={"files": broken_files, "env": "default"}).json()
+        assert any(f["category"] == "tls_port_mismatch" for f in an_bad["topology"]["findings"])
+
+        fixed_files = {
+            "docker-compose.yml": "services:\n  web:\n    environment:\n      API_URL: https://api:8443\n      TLS_ENABLED: \"true\"\n  api:\n    environment:\n      LISTEN_PORT: \"8443\"\n      TLS_ENABLED: \"true\"\n",
+        }
+        an_good = client.post("/api/analyze", json={"files": fixed_files, "env": "default"}).json()
+        assert not any(f["category"] == "tls_port_mismatch" for f in an_good["topology"]["findings"])
+
     server = create_mcp_server(REPO)
     tools = asyncio.run(server.list_tools())
     assert len(tools) == 8

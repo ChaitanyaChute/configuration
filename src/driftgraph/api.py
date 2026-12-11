@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-
 from driftgraph.db.queries import (
     query_blast_radius,
     query_env_drift,
@@ -24,7 +23,7 @@ from driftgraph.db.queries import (
 from driftgraph.db.schema import open_db
 from driftgraph.diagram.mermaid import generate_mermaid
 from driftgraph.mcp_server import create_mcp_server
-from driftgraph.resolver import ingest_repository
+from driftgraph.resolver import analyze_in_memory_files, ingest_repository
 
 WRITE_CYPHER_RE = re.compile(
     r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|LOAD\s+CSV)\b",
@@ -33,7 +32,6 @@ WRITE_CYPHER_RE = re.compile(
 
 
 class _McpSubdomainMiddleware:
-    """Route `mcp.*` root `/` MCP requests directly to `/mcp`."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -54,6 +52,12 @@ class _McpSubdomainMiddleware:
 class CypherRequest(BaseModel):
     cypher: str = Field(..., min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
+    files: dict[str, str] | None = None
+
+
+class AnalyzeRequest(BaseModel):
+    files: dict[str, str]
+    env: str = "prod"
 
 
 class _GraphStore:
@@ -260,7 +264,32 @@ def create_app(target: Union[str, Path] = "examples/acme-commerce.rl") -> FastAP
             }
 
         try:
+            if req.files:
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir).resolve()
+                    for raw_path, content in req.files.items():
+                        rel = Path(raw_path.replace("\\", "/"))
+                        if rel.is_absolute() or ".." in rel.parts:
+                            raise ValueError(f"Invalid relative path: {raw_path}")
+                        dest = (root / rel).resolve()
+                        dest.relative_to(root)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_text(content, encoding="utf-8")
+                    _, mem_conn = ingest_repository(root, ":memory:", close_conn=False)
+                    assert mem_conn is not None
+                    try:
+                        return _work(mem_conn)
+                    finally:
+                        mem_conn.close()
             return store.run(_work)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/analyze")
+    def analyze_configs(req: AnalyzeRequest) -> dict[str, Any]:
+        try:
+            return analyze_in_memory_files(req.files, env=req.env, include_details=True)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

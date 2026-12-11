@@ -4,6 +4,7 @@ import { CypherRunResponse, api } from "../api";
 
 interface CypherDrawerProps {
   executedCypher: Record<string, string>;
+  sandboxFiles?: Record<string, string> | null;
 }
 
 const TRANSITION_CTL =
@@ -32,7 +33,7 @@ const PRESETS: { label: string; cypher: string }[] = [
   },
 ];
 
-export default function CypherDrawer({ executedCypher }: CypherDrawerProps) {
+export default function CypherDrawer({ executedCypher, sandboxFiles }: CypherDrawerProps) {
   const [queryText, setQueryText] = useState(PRESETS[0].cypher);
   const [result, setResult] = useState<CypherRunResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +43,7 @@ export default function CypherDrawer({ executedCypher }: CypherDrawerProps) {
     setRunning(true);
     setError(null);
     try {
-      const res = await api.runCypher(cypherToRun);
+      const res = await api.runCypher(cypherToRun, {}, sandboxFiles || undefined);
       setResult(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
